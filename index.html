@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DATA INDUK INVENTARIS · STAI As-Sunnah</title>
+  <meta name="description" content="Sistem pendataan dan pengecekan bulanan aset inventaris STAI As-Sunnah">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/png" href="img/favicon.png">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Inventaris">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/" aria-label="Beranda">
+      <span class="brand-logo"><img src="img/logo-kecil.png" alt="Logo STAI As-Sunnah"></span>
+      <span class="brand-text">
+        <strong>DATA INDUK INVENTARIS</strong>
+        <small id="brand-sub">STAI As-Sunnah</small>
+      </span>
+    </a>
+    <div class="topbar-act" id="akun-area"></div>
+  </header>
+
+  <div id="demo-banner" class="demo-banner" hidden>
+    Mode demo — data contoh. Isi <code>API_URL</code> di <code>config.js</code> untuk menyambungkan ke spreadsheet.
+  </div>
+
+  <main id="app" class="wrap" aria-live="polite"></main>
+
+  <footer class="footer no-print">
+    <p><strong>DATA INDUK INVENTARIS</strong> · <span id="foot-unit"></span></p>
+    <p class="muted">© <span id="tahun"></span> Sekolah Tinggi Agama Islam As-Sunnah</p>
+  </footer>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="config.js"></script>
+  <script src="lib/qrcode.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
