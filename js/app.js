@@ -91,10 +91,30 @@
   function login() { return !!(S.token && S.user); }
   function admin() { return login() && String(S.user.r || '').toUpperCase() === 'ADMIN'; }
   function setSesi(token, user) { S.token = token; S.user = user; simpanLokal('inv_token', token); simpanLokal('inv_user', user); renderAkun(); }
-  function hapusSesi() { S.token = null; S.user = null; simpanLokal('inv_token', null); simpanLokal('inv_user', null); renderAkun(); }
+  function hapusSesi() { try { bersihkanCache(); } catch (e) { } S.token = null; S.user = null; simpanLokal('inv_token', null); simpanLokal('inv_user', null); renderAkun(); }
 
   // ------------------------------------------------------------ API
+  // Cache tampilan: halaman yang pernah dibuka langsung tampil dari HP, lalu diperbarui diam-diam.
+  var AKSI_TULIS = { cek: 1, simpanAset: 1, pindahAset: 1, hapusAset: 1, simpanRuang: 1, statusRuang: 1, aturBagian: 1, hapusRuang: 1, login: 1, logout: 1 };
+  S.cache = {};
+  function kunciCache(action, data) { return 'inv_c:' + action + ':' + ((data && data.kode) || '').toUpperCase() + ':' + (login() ? 1 : 0); }
+  function bersihkanCache() {
+    S.cache = {}; S.meta = null;
+    try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf('inv_c:') === 0) localStorage.removeItem(k); }); } catch (e) { }
+  }
+  function apiSWR(action, data, tampil) {
+    var k = kunciCache(action, data), lama = S.cache[k] || bacaLokal(k), teksLama = lama ? JSON.stringify(lama) : '';
+    if (lama) { S.cache[k] = lama; try { tampil(lama, true); } catch (e) { if (window.console) console.error(e); } }
+    return api(action, data).then(function (baru) {
+      S.cache[k] = baru; simpanLokal(k, baru);
+      if (JSON.stringify(baru) !== teksLama) tampil(baru, false);
+      return baru;
+    }, function (e) { if (!lama || (e && e.kode !== 0)) throw e; });
+  }
   function api(action, data) {
+    return apiInti(action, data).then(function (r) { if (AKSI_TULIS[action]) bersihkanCache(); return r; });
+  }
+  function apiInti(action, data) {
     var body = Object.assign({}, data || {}, { action: action, token: S.token || '' });
     if (DEMO) {
       return tidur(220).then(function () {
@@ -119,7 +139,9 @@
   }
   function muatMeta(paksa) {
     if (S.meta && !paksa) return Promise.resolve(S.meta);
-    return api('meta').then(function (m) { S.meta = m; return m; });
+    var k = kunciCache('meta', {}), c = S.cache[k] || bacaLokal(k);
+    if (c && !paksa) { S.meta = c; return Promise.resolve(c); }
+    return api('meta').then(function (m) { S.meta = m; S.cache[k] = m; simpanLokal(k, m); return m; });
   }
 
   // ------------------------------------------------------------ MODAL
@@ -400,7 +422,9 @@
     });
     $('#b-pindai').onclick = bukaPemindai;
 
-    muatMeta(true).then(function (m) {
+    apiSWR('meta', {}, function (m) {
+      S.meta = m;
+      if (!$('#daftar-ruang')) return;   // pengguna sudah pindah halaman
       var ruang = m.ruang;
       if (login()) {
         var dicek = ruang.filter(function (r) { return r.dicek; }).length;
@@ -442,6 +466,7 @@
       }
       gambar();
     }).catch(function (e) {
+      if (!$('#daftar-ruang')) return;
       $('#daftar-ruang').innerHTML = kosong('Gagal memuat data. ' + esc(e.pesan || '') + '<br><button class="btn btn-garis" style="margin-top:10px" onclick="location.reload()">Coba lagi</button>');
     });
   }
@@ -466,8 +491,15 @@
   // ------------------------------------------------------------ HALAMAN RUANG
   function halRuang(kode) {
     kode = String(kode).toUpperCase();
+    var hashAwal = location.hash;
     app.innerHTML = memuat('Memuat inventaris ruangan…');
-    api('ruang', { kode: kode }).then(function (d) {
+    apiSWR('ruang', { kode: kode }, function (d) {
+      if (location.hash !== hashAwal) return;   // pengguna sudah pindah halaman
+      if (String(d.ruang.kode).toUpperCase() !== kode) {   // QR berisi kode lama → arahkan ke kode baru
+        kode = String(d.ruang.kode).toUpperCase();
+        history.replaceState(null, '', '#/r/' + encodeURIComponent(kode)); hashAwal = location.hash;
+      }
+      var saringLama = $('#saring') ? $('#saring').value : '';
       judulHalaman(d.ruang.nama);
       var aset = d.aset;
       var unit = aset.reduce(function (s, a) { return s + (Number(a.JUMLAH) || 1); }, 0);
@@ -487,6 +519,9 @@
           (admin() ? '' : '<div class="kecil muted">Setelah data &amp; foto lengkap, minta <b>admin</b> menandai pendataan selesai.</div>') + '</div>' +
           '<div class="pd-aksi"><button class="btn btn-garis" id="b-tambah2">' + I.tambah + 'Tambah Barang</button>' +
           (admin() ? '<button class="btn btn-utama" id="b-selesai">' + I.cek + 'Tandai Pendataan Selesai</button>' : '') + '</div></div>';
+      if (admin() && !aset.length) panelData = '<div class="panel panel-data kosong-ruang"><div class="pd-teks"><span class="lencana k-BELUM-DICEK">Ruangan kosong</span>' +
+        '<div class="kecil muted">Tidak ada barang di ruangan ini. Kalau ruangannya memang sudah tidak dipakai, Anda bisa menghapusnya.</div></div>' +
+        '<div class="pd-aksi"><button class="btn btn-garis" id="b-tambah2">' + I.tambah + 'Tambah Barang</button><button class="btn btn-bahaya" id="b-hapus-ruang">' + I.hapus + 'Hapus Ruangan</button></div></div>';
       var aksi = login()
         ? panelData + '<div class="aksi-ruang">' +
           '<a class="btn btn-garis" href="#/r/' + encodeURIComponent(kode) + '/cek">' + I.cek + (cekIni ? 'Cek Ulang Bulan Ini' : 'Mulai Pengecekan') + '</a>' +
@@ -513,6 +548,7 @@
         '<div class="chips" id="f-bagian" style="margin-bottom:12px"></div>' +
         '<div class="daftar-aset" id="daftar-aset"></div>';
 
+      if (saringLama) $('#saring').value = saringLama;
       if ($('#l-masuk')) $('#l-masuk').onclick = function (ev) { ev.preventDefault(); mintaLogin().then(function (ok) { if (ok) halRuang(kode); }); };
       if ($('#b-tambah')) $('#b-tambah').onclick = function () { formAset(null, kode, function () { halRuang(kode); }); };
       if ($('#b-bagian')) $('#b-bagian').onclick = function () { aturBagian(aset, kode, function () { halRuang(kode); }); };
@@ -533,7 +569,8 @@
           api('statusRuang', { kode: kode, lengkap: false }).then(function () { S.meta = null; toast('Pendataan dibuka kembali.'); halRuang(kode); }).catch(tampilkanGalat);
         });
       };
-      if ($('#b-edit-ruang')) $('#b-edit-ruang').onclick = function () { formRuang(d.ruang, function () { halRuang(kode); }); };
+      if ($('#b-edit-ruang')) $('#b-edit-ruang').onclick = function () { formRuang(d.ruang, null, aset.length); };
+      if ($('#b-hapus-ruang')) $('#b-hapus-ruang').onclick = function () { hapusRuang(d.ruang, aset.length); };
 
       var fk = 'SEMUA';
       var hitung = { SEMUA: aset.length, TANPA_FOTO: aset.length - berfoto };
@@ -584,6 +621,7 @@
       };
       gambar();
     }).catch(function (e) {
+      if (location.hash !== hashAwal) return;
       app.innerHTML = '<section class="kepala-ruang"><a class="kembali" href="#/">' + I.kembali + 'Semua ruangan</a><h1>Ruangan tidak ditemukan</h1></section>' +
         kosong(esc(e.pesan || 'Gagal memuat data.'));
     });
@@ -865,30 +903,69 @@
   }
 
   // ------------------------------------------------------------ FORM RUANG
-  function formRuang(r, sesudah) {
+  function formRuang(r, sesudah, jumlahBarang) {
     var baru = !r; r = r || {};
     var gedung = {};
     (S.meta ? S.meta.ruang : []).forEach(function (x) { if (x.gedung) gedung[x.gedung] = 1; });
     var m = modal({
       judul: baru ? 'Tambah Ruangan' : 'Edit Ruangan',
       isi: '<form class="form" id="f-ruang">' +
-        '<div class="dua"><label class="fld"><span>Kode ruang <i>*</i></span><input type="text" name="kode" required value="' + esc(r.kode || '') + '"' + (baru ? '' : ' readonly') + ' placeholder="contoh: KL2-3" style="text-transform:uppercase"><small>' + (baru ? 'Dicetak di stiker QR. Tidak bisa diubah setelah dibuat.' : 'Kode tidak dapat diubah.') + '</small></label>' +
+        '<div class="dua"><label class="fld"><span>Kode ruang <i>*</i></span><input type="text" name="kode" required value="' + esc(r.kode || '') + '" placeholder="contoh: KL2-3" style="text-transform:uppercase">' +
+        '<small>' + (baru ? 'Dicetak di stiker QR. Gunakan huruf, angka, dan tanda hubung.' : 'Boleh diubah bila salah ketik. Semua barang ikut pindah ke kode baru, dan QR lama tetap bisa dipakai.') + '</small></label>' +
         '<label class="fld"><span>Gedung / area</span><input type="text" name="gedung" list="dl-gedung" value="' + esc(r.gedung || '') + '"></label></div>' +
         '<datalist id="dl-gedung">' + Object.keys(gedung).map(function (g) { return '<option value="' + esc(g) + '">'; }).join('') + '</datalist>' +
         '<label class="fld"><span>Nama ruangan <i>*</i></span><input type="text" name="nama" required value="' + esc(r.nama || '') + '" placeholder="contoh: Kantor Akademik"></label>' +
-        '<label class="fld"><span>Penanggung jawab</span><input type="text" name="pj" value="' + esc(r.pj || '') + '"></label>' +
+        '<label class="fld"><span>Penanggung jawab ruangan</span><input type="text" name="pj" value="' + esc(r.pj || '') + '"></label>' +
         '<label class="fld"><span>Keterangan</span><input type="text" name="ket" value="' + esc(r.ket || '') + '"></label></form>',
-      kaki: '<button class="btn btn-krem" data-tutup>Batal</button><button class="btn btn-utama" id="b-simpan-ruang">Simpan</button>'
+      kaki: (baru ? '' : '<button class="btn btn-bahaya" id="b-hapus-r" style="margin-right:auto">' + I.hapus + 'Hapus Ruangan</button>') +
+        '<button class="btn btn-krem" data-tutup>Batal</button><button class="btn btn-utama" id="b-simpan-ruang">Simpan</button>'
     });
+    if (!baru) $('#b-hapus-r', m.el).onclick = function () { m.tutup(); hapusRuang(r, jumlahBarang); };
     $('#b-simpan-ruang', m.el).onclick = function () {
       var f = $('#f-ruang', m.el);
       if (!f.reportValidity()) return;
-      var btn = this; tombolSibuk(btn, true);
-      api('simpanRuang', { ruang: { kode: f.kode.value, nama: f.nama.value, gedung: f.gedung.value, pj: f.pj.value, ket: f.ket.value, edit: !baru } }).then(function (o) {
-        m.tutup(); S.meta = null; toast('Ruangan ' + o.KODE_RUANG + ' disimpan.');
-        if (sesudah) sesudah(o); else location.hash = '#/r/' + encodeURIComponent(o.KODE_RUANG);
-      }).catch(function (e) { tombolSibuk(btn, false); tampilkanGalat(e); });
+      var kodeBaru = f.kode.value.trim().toUpperCase().replace(/[^A-Z0-9-]+/g, '-').replace(/^-|-$/g, '');
+      var ganti = !baru && kodeBaru !== String(r.kode).toUpperCase();
+      var btn = this;
+      (ganti ? konfirmasi('Ganti kode ruangan?', 'Kode <b>' + esc(r.kode) + '</b> akan diganti menjadi <b>' + esc(kodeBaru) + '</b>. Semua barang dan riwayat pengecekan ruangan ini ikut pindah ke kode baru. ' +
+        'Stiker QR lama tetap bisa dipakai, tetapi sebaiknya cetak ulang QR-nya.', 'Ganti kode') : Promise.resolve(true)).then(function (ya) {
+        if (!ya) return;
+        tombolSibuk(btn, true);
+        api('simpanRuang', { ruang: { kode: kodeBaru, kodeLama: baru ? '' : r.kode, nama: f.nama.value, gedung: f.gedung.value, pj: f.pj.value, ket: f.ket.value, edit: !baru } }).then(function (o) {
+          m.tutup(); toast(ganti ? 'Kode ruangan diganti menjadi ' + o.KODE_RUANG + '.' : 'Ruangan ' + o.KODE_RUANG + ' disimpan.');
+          if (sesudah) sesudah(o);
+          var tujuan = '#/r/' + encodeURIComponent(o.KODE_RUANG);
+          if (location.hash === tujuan) rute(); else location.hash = tujuan;
+        }).catch(function (e) { tombolSibuk(btn, false); tampilkanGalat(e); });
+      });
     };
+  }
+
+  function hapusRuang(r, jumlahBarang) {
+    muatMeta().then(function (meta) {
+      var n = jumlahBarang || 0;
+      var lain = meta.ruang.filter(function (x) { return x.kode !== r.kode; });
+      var m = modal({
+        judul: 'Hapus Ruangan ' + r.kode,
+        isi: '<p style="margin-top:0"><b>' + esc(r.nama) + '</b> <span class="muted">(' + esc(r.kode) + ')</span></p>' +
+          (n ? '<div class="info-publik">' + I.info + '<div>Ruangan ini masih berisi <b>' + n + ' barang</b>. Pilih ruangan tujuan, semua barang akan dipindahkan ke sana sebelum ruangan dihapus.</div></div>' +
+            '<form class="form" id="f-hapus-r"><label class="fld"><span>Pindahkan semua barang ke <i>*</i></span><select name="ke" required><option value="">— pilih ruangan —</option>' +
+            lain.map(function (x) { return '<option value="' + esc(x.kode) + '">' + esc(x.kode + ' — ' + x.nama) + '</option>'; }).join('') + '</select></label>'
+            : '<form class="form" id="f-hapus-r">') +
+          '<label class="fld"><span>Alasan</span><input type="text" name="alasan" placeholder="contoh: ruangan dialihfungsikan / dibongkar"></label></form>' +
+          '<p class="kecil muted">Data ruangan tidak benar-benar dihapus dari spreadsheet (kolom AKTIF menjadi FALSE) dan tercatat di RIWAYAT.</p>',
+        kaki: '<button class="btn btn-krem" data-tutup>Batal</button><button class="btn btn-bahaya" id="b-ya-hapus-r">' + I.hapus + (n ? 'Pindahkan & Hapus' : 'Hapus Ruangan') + '</button>'
+      });
+      $('#b-ya-hapus-r', m.el).onclick = function () {
+        var f = $('#f-hapus-r', m.el);
+        if (!f.reportValidity()) return;
+        var btn = this; tombolSibuk(btn, true, 'Menghapus…');
+        api('hapusRuang', { kode: r.kode, pindahKe: f.ke ? f.ke.value : '', alasan: f.alasan.value }).then(function () {
+          m.tutup(); toast('Ruangan ' + r.kode + ' dihapus' + (n ? ', barangnya dipindah ke ' + f.ke.value : '') + '.');
+          location.hash = n ? '#/r/' + encodeURIComponent(f.ke.value) : '#/';
+        }).catch(function (e) { tombolSibuk(btn, false); tampilkanGalat(e); });
+      };
+    }).catch(tampilkanGalat);
   }
 
   // ------------------------------------------------------------ MODE PENGECEKAN
@@ -1200,7 +1277,7 @@
       if (!ok) { location.hash = '#/'; return; }
       if (!admin()) { app.innerHTML = kosong('Cetak QR hanya dapat dilakukan oleh <b>admin</b>. <a href="#/">Kembali ke beranda</a>'); return; }
       app.innerHTML = memuat('Membuat QR…');
-      muatMeta(true).then(function (m) {
+      muatMeta().then(function (m) {
         if (satu) return cetakSatu(m.ruang.filter(function (r) { return r.kode === String(satu).toUpperCase(); })[0]);
         var belum = m.ruang.filter(function (r) { return !r.lengkap; });
         var ruang = m.ruang.filter(function (r) { return r.lengkap; });
@@ -1315,7 +1392,7 @@
         var bg = {}; aktif().forEach(function (a) { if (a.BAGIAN) { bg[a.BAGIAN] = bg[a.BAGIAN] || {}; if (a.PENANGGUNG_JAWAB) bg[a.BAGIAN][a.PENANGGUNG_JAWAB] = 1; } });
         return { periode: periode, login: !!cekSesi(d.token), golongan: golongan, patokan: patokan,
           bagian: Object.keys(bg).sort().map(function (b) { return [b, Object.keys(bg[b])]; }),
-          ruang: ruang.map(function (r) {
+          ruang: ruang.filter(function (r) { return r.AKTIF !== false; }).map(function (r) {
             var a = aktif().filter(function (x) { return x.KODE_RUANG === r.KODE_RUANG; });
             return { kode: r.KODE_RUANG, nama: r.NAMA_RUANG, gedung: r.GEDUNG_AREA, pj: r.PENANGGUNG_JAWAB, ket: r.KETERANGAN, item: a.length,
               unit: a.reduce(function (s, x) { return s + x.JUMLAH; }, 0), masalah: a.filter(function (x) { return /RUSAK|HILANG/.test(x.KONDISI); }).length, dicek: !!dicek[r.KODE_RUANG],
@@ -1324,8 +1401,10 @@
       },
       ruang: function (d) {
         var l = !!cekSesi(d.token), k = String(d.kode).toUpperCase();
-        var r = ruang.filter(function (x) { return x.KODE_RUANG === k; })[0];
+        var r = ruang.filter(function (x) { return x.KODE_RUANG === k && x.AKTIF !== false; })[0]
+          || ruang.filter(function (x) { return x.AKTIF !== false && String(x.KODE_SEBELUMNYA || '').split(', ').indexOf(k) >= 0; })[0];
         if (!r) galat('Ruangan dengan kode ' + k + ' tidak ditemukan.');
+        k = r.KODE_RUANG;
         var akhir = null; log.forEach(function (x) { if (x.KODE_RUANG === k && (!akhir || x.WAKTU >= akhir.WAKTU)) akhir = x; });
         return { ruang: { kode: r.KODE_RUANG, nama: r.NAMA_RUANG, gedung: r.GEDUNG_AREA, pj: r.PENANGGUNG_JAWAB, ket: r.KETERANGAN,
             lengkap: r.STATUS_PENDATAAN === 'LENGKAP', tglLengkap: r.TGL_LENGKAP, oleh: l ? r.DIVERIFIKASI_OLEH : '' }, periode: periode,
@@ -1407,10 +1486,31 @@
         wajibAdm(d.token);
         var x = d.ruang, kode = String(x.kode).toUpperCase().replace(/[^A-Z0-9-]+/g, '-').replace(/^-|-$/g, '');
         if (!kode || !x.nama) galat('Kode dan nama ruangan wajib diisi.');
-        var r = ruang.filter(function (y) { return y.KODE_RUANG === kode; })[0];
+        var cari = function (k) { return ruang.filter(function (y) { return y.KODE_RUANG === k; })[0]; };
+        var lama = String(x.kodeLama || '').toUpperCase();
         var o = { KODE_RUANG: kode, NAMA_RUANG: x.nama, GEDUNG_AREA: x.gedung, PENANGGUNG_JAWAB: x.pj, KETERANGAN: x.ket, AKTIF: true };
-        if (r) { if (!x.edit) galat('Kode ruang ' + kode + ' sudah dipakai.'); Object.assign(r, o); } else ruang.push(o);
+        if (x.edit) {
+          var r = cari(lama || kode);
+          if (lama && kode !== lama) {
+            var b = cari(kode); if (b && b.AKTIF !== false) galat('Kode ' + kode + ' sudah dipakai ruangan lain.');
+            if (b) b.KODE_RUANG = kode + '-LAMA';
+            o.KODE_SEBELUMNYA = [r.KODE_SEBELUMNYA, lama].filter(Boolean).join(', ');
+            aset.forEach(function (a) { if (a.KODE_RUANG === lama) a.KODE_RUANG = kode; });
+            log.forEach(function (l) { if (l.KODE_RUANG === lama) l.KODE_RUANG = kode; });
+          }
+          Object.assign(r, o);
+        } else {
+          var ada = cari(kode); if (ada && ada.AKTIF !== false) galat('Kode ruang ' + kode + ' sudah dipakai.');
+          if (ada) Object.assign(ada, o); else ruang.push(o);
+        }
         return o;
+      },
+      hapusRuang: function (d) {
+        var u = wajibAdm(d.token), r = ruang.filter(function (y) { return y.KODE_RUANG === d.kode; })[0];
+        var isi = aktif().filter(function (a) { return a.KODE_RUANG === d.kode; });
+        if (isi.length && d.pindahKe) { isi.forEach(function (a) { a.KODE_RUANG = d.pindahKe; }); isi = []; }
+        if (isi.length) galat('Ruangan masih berisi ' + isi.length + ' barang. Pindahkan atau hapus semua barangnya dulu.');
+        r.AKTIF = false; return { dihapus: d.kode };
       },
       statusRuang: function (d) {
         var u = wajibAdm(d.token), r = ruang.filter(function (y) { return y.KODE_RUANG === d.kode; })[0];
@@ -1434,11 +1534,13 @@
         });
         var urutan = { 'HILANG': 0, 'RUSAK BERAT': 1, 'RUSAK RINGAN': 2 };
         masalah.sort(function (x, y) { return urutan[x.kondisi] - urutan[y.kondisi]; });
+        var ruang = F.__ruangAktif();
         return { periode: p, periodeTersedia: [periode, lalu], totalRuang: ruang.length, ruangDicek: Object.keys(rd).length,
           belumDicek: ruang.filter(function (r) { return !rd[r.KODE_RUANG]; }).map(function (r) { return { kode: r.KODE_RUANG, nama: r.NAMA_RUANG }; }),
           totalItem: aktif().length, totalUnit: tU, nilaiTotal: nT, nilaiRugi: nR, unit: unit, perGolongan: perG, masalah: masalah };
       }
     };
+    F.__ruangAktif = function () { return ruang.filter(function (r) { return r.AKTIF !== false; }); };
     return function (action, d) { var f = F[action]; if (!f) galat('Aksi tidak dikenal: ' + action); return f(d); };
   })();
 
@@ -1461,7 +1563,14 @@
       S.user = Object.assign(S.user || {}, u); simpanLokal('inv_user', S.user); renderAkun();
       if (lama !== u.r) rute();
     }).catch(function (e) { if (e && e.kode === 401) rute(); });
-    if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () { });
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      // Versi baru diunggah ke GitHub → muat ulang sekali secara otomatis agar langsung terpakai
+      var adaPengendali = !!navigator.serviceWorker.controller, sudahMuatUlang = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (adaPengendali && !sudahMuatUlang) { sudahMuatUlang = true; location.reload(); }
+      });
+      navigator.serviceWorker.register('sw.js').then(function (reg) { reg.update(); }).catch(function () { });
+    }
   }
   mulai();
 })();
